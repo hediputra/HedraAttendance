@@ -58,6 +58,13 @@ class AttendanceViewModel(
     private val _selectedLocationName = MutableStateFlow("Kantor Desa (Pusat)")
     val selectedLocationName: StateFlow<String> = _selectedLocationName.asStateFlow()
 
+    // --- REAL DEVICE GPS TRACKING ---
+    private val _isRealGpsActive = MutableStateFlow(false)
+    val isRealGpsActive: StateFlow<Boolean> = _isRealGpsActive.asStateFlow()
+
+    private val _isGpsRetrieving = MutableStateFlow(false)
+    val isGpsRetrieving: StateFlow<Boolean> = _isGpsRetrieving.asStateFlow()
+
     // --- FACE REGISTER STATE ---
     private val _faceRegisterStep = MutableStateFlow(0) // 0: Not started, 1: Front, 2: Left, 3: Right, 4: Top, 5: Bottom, 6: Success
     val faceRegisterStep: StateFlow<Int> = _faceRegisterStep.asStateFlow()
@@ -96,6 +103,120 @@ class AttendanceViewModel(
         _selectedLocationName.value = name
         _simulatedLatitude.value = lat
         _simulatedLongitude.value = lng
+    }
+
+    fun setRealGpsActive(active: Boolean) {
+        _isRealGpsActive.value = active
+    }
+
+    /**
+     * Verifies if the user is within the specific allowable radius of the main village office coordinates.
+     * Uses Android's Geolocation API / FusedLocationProviderClient to obtain absolute coordinates.
+     */
+    fun verifyLocationWithAndroidGeolocationApi(
+        context: android.content.Context,
+        onVerificationResult: (isWithinRadius: Boolean, currentLat: Double, currentLng: Double, distanceMeters: Double, matchedZoneName: String, message: String) -> Unit
+    ) {
+        // Check permission
+        if (androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.ACCESS_FINE_LOCATION
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.ACCESS_COARSE_LOCATION
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            onVerificationResult(false, 0.0, 0.0, 0.0, "", "Izin akses lokasi (GPS) belum diizinkan oleh perangkat.")
+            return
+        }
+
+        _isGpsRetrieving.value = true
+        try {
+            val fusedLocationClient = com.google.android.gms.location.LocationServices.getFusedLocationProviderClient(context)
+            fusedLocationClient.lastLocation
+                .addOnSuccessListener { location: android.location.Location? ->
+                    if (location != null) {
+                        val currentLat = location.latitude
+                        val currentLng = location.longitude
+
+                        // Detect mock location
+                        val isMock = location.isFromMockProvider
+                        if (isMock) {
+                            _isGpsRetrieving.value = false
+                            onVerificationResult(false, currentLat, currentLng, 0.0, "", "Geofence Block: Fake GPS / Mock Location Terdeteksi di koordinat riil!")
+                            return@addOnSuccessListener
+                        }
+
+                        // Run geofence zone verification
+                        viewModelScope.launch {
+                            val zones = repository.allGeofences.first()
+                            var matchedZone: GeofenceZone? = null
+                            var minDistance = Double.MAX_VALUE
+
+                            zones.forEach { zone ->
+                                val distance = calculateDistanceInMeters(
+                                    currentLat, currentLng,
+                                    zone.latitude, zone.longitude
+                                )
+                                if (distance <= zone.radiusMeters && distance < minDistance) {
+                                    minDistance = distance
+                                    matchedZone = zone
+                                }
+                            }
+
+                            _isGpsRetrieving.value = false
+                            if (matchedZone != null) {
+                                // Match found, within radius
+                                _simulatedLatitude.value = currentLat
+                                _simulatedLongitude.value = currentLng
+                                _selectedLocationName.value = matchedZone!!.name
+                                onVerificationResult(
+                                    true,
+                                    currentLat,
+                                    currentLng,
+                                    minDistance,
+                                    matchedZone!!.name,
+                                    "Terverifikasi: Berada di dalam radius Zona ${matchedZone!!.name} (${"%.1f".format(minDistance)} meter)."
+                                )
+                            } else {
+                                // Gagal, tapi kita tetapkan koordinat aslinya agar user tahu posisinya
+                                _simulatedLatitude.value = currentLat
+                                _simulatedLongitude.value = currentLng
+                                _selectedLocationName.value = "Di Luar Jangkauan Kantor Desa"
+
+                                val officeZone = zones.find { it.name.contains("Pusat") || it.name.contains("Kantor") } ?: zones.firstOrNull()
+                                val distanceToOffice = if (officeZone != null) {
+                                    calculateDistanceInMeters(
+                                        currentLat, currentLng,
+                                        officeZone.latitude, officeZone.longitude
+                                    )
+                                } else 0.0
+
+                                val officeName = officeZone?.name ?: "Kantor Desa"
+                                onVerificationResult(
+                                    false,
+                                    currentLat,
+                                    currentLng,
+                                    distanceToOffice,
+                                    officeName,
+                                    "Gagal Verifikasi: Anda berada di luar radius $officeName. Jarak Anda: ${"%.1f".format(distanceToOffice)}m (Radius Max: ${officeZone?.radiusMeters?.toInt() ?: 100}m)."
+                                )
+                            }
+                        }
+                    } else {
+                        _isGpsRetrieving.value = false
+                        onVerificationResult(false, 0.0, 0.0, 0.0, "", "Gagal membaca sinyal GPS aktual. Gunakan simulasi di emulator jika sensor real tidak tersedia.")
+                    }
+                }
+                .addOnFailureListener { exception ->
+                    _isGpsRetrieving.value = false
+                    onVerificationResult(false, 0.0, 0.0, 0.0, "", "Kesalahan Sensor GPS: ${exception.localizedMessage}")
+                }
+        } catch (e: SecurityException) {
+            _isGpsRetrieving.value = false
+            onVerificationResult(false, 0.0, 0.0, 0.0, "", "Keamanan GPS: Izin lokasi dibatalkan sistem.")
+        }
     }
 
     fun loginWithNip(nip: String, onResult: (Boolean, String) -> Unit) {

@@ -26,12 +26,17 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import android.Manifest
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -1458,6 +1463,34 @@ fun AttendanceTab(
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
     val allLogs by viewModel.allAttendanceLogs.collectAsStateWithLifecycle()
     val allUsers by viewModel.allUsers.collectAsStateWithLifecycle()
+    val isRealGpsActive by viewModel.isRealGpsActive.collectAsStateWithLifecycle()
+
+    val isGpsRetrieving by viewModel.isGpsRetrieving.collectAsStateWithLifecycle()
+    var showOutsideRadiusModal by remember { mutableStateOf(false) }
+    var outsideRadiusErrorMessage by remember { mutableStateOf("") }
+    var showFaceVerificationFailedModal by remember { mutableStateOf(false) }
+    var faceVerificationErrorMessage by remember { mutableStateOf("") }
+
+    val gpsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { permissions ->
+        val fineGranted = permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true
+        val coarseGranted = permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (fineGranted || coarseGranted) {
+            viewModel.setRealGpsActive(true)
+            viewModel.verifyLocationWithAndroidGeolocationApi(context) { isWithin, lat, lng, dist, name, msg ->
+                if (!isWithin) {
+                    outsideRadiusErrorMessage = msg
+                    showOutsideRadiusModal = true
+                } else {
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        } else {
+            Toast.makeText(context, "Izin lokasi dibutuhkan untuk Mode GPS Riil.", Toast.LENGTH_SHORT).show()
+            viewModel.setRealGpsActive(false)
+        }
+    }
     
     var isTugasLapanganMode by remember { mutableStateOf(false) }
     var notesInput by remember { mutableStateOf("") }
@@ -1902,7 +1935,7 @@ fun AttendanceTab(
                     Spacer(modifier = Modifier.height(10.dp))
 
                     Text(
-                        "Simulasi Posisi GPS: $simulatedLocName",
+                        if (isRealGpsActive) "Posisi GPS Hardware (Geolocation API): $simulatedLocName" else "Simulasi Posisi GPS: $simulatedLocName",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Bold
@@ -1915,14 +1948,87 @@ fun AttendanceTab(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // Location switcher mock map buttons
-                    Text("Pilih Titik Lokasi Perangkat (Simulator)", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Text("Mode Deteksi Lokasi:", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(modifier = Modifier.height(4.dp))
 
                     Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        Button(
+                            onClick = { viewModel.setRealGpsActive(false) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (!isRealGpsActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f).height(38.dp)
+                        ) {
+                            Text("Simulasi", fontSize = 11.sp, color = if (!isRealGpsActive) Color.White else MaterialTheme.colorScheme.onSurface)
+                        }
+
+                        Button(
+                            onClick = {
+                                gpsPermissionLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.ACCESS_FINE_LOCATION,
+                                        Manifest.permission.ACCESS_COARSE_LOCATION
+                                    )
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isRealGpsActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f).height(38.dp)
+                        ) {
+                            Text("Real GPS API", fontSize = 11.sp, color = if (isRealGpsActive) Color.White else MaterialTheme.colorScheme.onSurface)
+                        }
+                    }
+
+                    if (isRealGpsActive) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Button(
+                            onClick = {
+                                viewModel.verifyLocationWithAndroidGeolocationApi(context) { isWithin, lat, lng, dist, name, msg ->
+                                    if (!isWithin) {
+                                        outsideRadiusErrorMessage = msg
+                                        showOutsideRadiusModal = true
+                                    } else {
+                                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            },
+                            enabled = !isGpsRetrieving,
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().height(42.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (isGpsRetrieving) {
+                                    CircularProgressIndicator(
+                                        color = Color.White,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Mengambil Lokasi Hardware...", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                } else {
+                                    Icon(Icons.Filled.MyLocation, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Pindai Koordinat Geolocation API", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        // Location switcher mock map buttons
+                        Text("Pilih Titik Lokasi Perangkat (Simulator)", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                         allGeofences.forEach { zone ->
                             val isSelected = simulatedLocName == zone.name
                             Box(
@@ -1985,6 +2091,7 @@ fun AttendanceTab(
                 }
             }
         }
+    }
 
         // TUGAS LAPANGAN & GENERAL TRIGGER BUTTONS
         item {
@@ -2059,23 +2166,53 @@ fun AttendanceTab(
 
         // BIG PRESENSI CLOCK IN OUT BUTTONS
         item {
+            val onAttendanceResult: (Boolean, String) -> Unit = { success, resultMsg ->
+                if (success) {
+                    Toast.makeText(context, resultMsg, Toast.LENGTH_LONG).show()
+                    notesInput = ""
+                    cameraImageBase64 = null
+                } else {
+                    if (resultMsg.contains("jangkauan") || resultMsg.contains("Geofence")) {
+                        outsideRadiusErrorMessage = resultMsg
+                        showOutsideRadiusModal = true
+                    } else if (resultMsg.contains("Verifikasi") || resultMsg.contains("Wajah") || resultMsg.contains("Liveness") || resultMsg.contains("biometrik")) {
+                        faceVerificationErrorMessage = resultMsg
+                        showFaceVerificationFailedModal = true
+                    } else {
+                        Toast.makeText(context, resultMsg, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Button(
                     onClick = {
-                        viewModel.performAttendance(
-                            type = "Masuk",
-                            isTugasLap = isTugasLapanganMode,
-                            lapNotes = notesInput,
-                            photoBase64 = cameraImageBase64
-                        ) { success, msg ->
-                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                            if (success) {
-                                notesInput = ""
-                                cameraImageBase64 = null
+                        if (isRealGpsActive) {
+                            viewModel.verifyLocationWithAndroidGeolocationApi(context) { isWithin, lat, lng, dist, name, msg ->
+                                if (isWithin || isTugasLapanganMode) {
+                                    viewModel.performAttendance(
+                                        type = "Masuk",
+                                        isTugasLap = isTugasLapanganMode,
+                                        lapNotes = notesInput,
+                                        photoBase64 = cameraImageBase64,
+                                        onResult = onAttendanceResult
+                                    )
+                                } else {
+                                    outsideRadiusErrorMessage = msg
+                                    showOutsideRadiusModal = true
+                                }
                             }
+                        } else {
+                            viewModel.performAttendance(
+                                type = "Masuk",
+                                isTugasLap = isTugasLapanganMode,
+                                lapNotes = notesInput,
+                                photoBase64 = cameraImageBase64,
+                                onResult = onAttendanceResult
+                            )
                         }
                     },
                     modifier = Modifier
@@ -2092,17 +2229,29 @@ fun AttendanceTab(
 
                 Button(
                     onClick = {
-                        viewModel.performAttendance(
-                            type = "Pulang",
-                            isTugasLap = isTugasLapanganMode,
-                            lapNotes = notesInput,
-                            photoBase64 = cameraImageBase64
-                        ) { success, msg ->
-                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                            if (success) {
-                                notesInput = ""
-                                cameraImageBase64 = null
+                        if (isRealGpsActive) {
+                            viewModel.verifyLocationWithAndroidGeolocationApi(context) { isWithin, lat, lng, dist, name, msg ->
+                                if (isWithin || isTugasLapanganMode) {
+                                    viewModel.performAttendance(
+                                        type = "Pulang",
+                                        isTugasLap = isTugasLapanganMode,
+                                        lapNotes = notesInput,
+                                        photoBase64 = cameraImageBase64,
+                                        onResult = onAttendanceResult
+                                    )
+                                } else {
+                                    outsideRadiusErrorMessage = msg
+                                    showOutsideRadiusModal = true
+                                }
                             }
+                        } else {
+                            viewModel.performAttendance(
+                                type = "Pulang",
+                                isTugasLap = isTugasLapanganMode,
+                                lapNotes = notesInput,
+                                photoBase64 = cameraImageBase64,
+                                onResult = onAttendanceResult
+                            )
                         }
                     },
                     modifier = Modifier
@@ -2151,6 +2300,109 @@ fun AttendanceTab(
                 }
             }
         }
+
+        // New Interactive Map View for live GPS validation confirmation
+        item {
+            MiniMapView(
+                currentLat = simulatedLat,
+                currentLng = simulatedLng,
+                allGeofences = allGeofences
+            )
+        }
+
+        // New Daily Records feed showing detailed logs
+        item {
+            DailyAttendanceRecordsList(
+                personalLogsToday = personalLogsToday,
+                allGeofences = allGeofences
+            )
+        }
+    }
+
+    // OUTSIDE RADIUS WARNING ALERT DIALOG
+    if (showOutsideRadiusModal) {
+        AlertDialog(
+            onDismissRequest = { showOutsideRadiusModal = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.WrongLocation,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(36.dp)
+                )
+            },
+            title = {
+                Text(
+                    text = "Di Luar Batas Radius Desa Cibodas",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp,
+                    color = MaterialTheme.colorScheme.error
+                )
+            },
+            text = {
+                Text(
+                    text = outsideRadiusErrorMessage,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    lineHeight = 16.sp,
+                    textAlign = TextAlign.Center
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = { showOutsideRadiusModal = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("Paham", fontWeight = FontWeight.Bold, color = Color.White)
+                }
+            },
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(20.dp)
+        )
+    }
+
+    // FACE VERIFICATION FAILURE / REGISTER NEEDED ALERT DIALOG
+    if (showFaceVerificationFailedModal) {
+        AlertDialog(
+            onDismissRequest = { showFaceVerificationFailedModal = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.Portrait,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(36.dp)
+                )
+            },
+            title = {
+                Text(
+                    text = "Akurasi Biometrik Tidak Sesuai",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp,
+                    color = MaterialTheme.colorScheme.error
+                )
+            },
+            text = {
+                Text(
+                    text = faceVerificationErrorMessage,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    lineHeight = 16.sp,
+                    textAlign = TextAlign.Center
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = { showFaceVerificationFailedModal = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("Coba Lagi", fontWeight = FontWeight.Bold, color = Color.White)
+                }
+            },
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(20.dp)
+        )
     }
 
     // AI Guided Face Scan Liveness Dialog Simulation
@@ -2248,6 +2500,26 @@ fun AttendanceTab(
                 repeatMode = RepeatMode.Reverse
             ),
             label = "pulse"
+        )
+
+        val angleRotation by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(6000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "hud_rotation"
+        )
+
+        val hologramAlpha by infiniteTransition.animateFloat(
+            initialValue = 0.2f,
+            targetValue = 0.8f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1500, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "hologram_alpha"
         )
 
         Dialog(onDismissRequest = { viewModel.resetLiveness(); showFaceScanDialog = false }) {
@@ -2356,6 +2628,26 @@ fun AttendanceTab(
                             val center = Offset(size.width / 2, size.height / 2)
                             val r = size.minDimension / 2
                             
+                            // Cyber hologram dots grid in the background
+                            val dotColor = if (scanState == "CHALLENGE") Color(0xFFF59E0B) else Color(0xFF0EA5E9)
+                            val spacing = 35f
+                            for (dx in -3..3) {
+                                for (dy in -3..3) {
+                                    if (dx != 0 || dy != 0) {
+                                        val px = center.x + dx * spacing
+                                        val py = center.y + dy * spacing
+                                        val dist = kotlin.math.hypot(px - center.x, py - center.y)
+                                        if (dist < r - 35f) {
+                                            drawCircle(
+                                                color = dotColor.copy(alpha = 0.1f * hologramAlpha),
+                                                radius = 1.5.dp.toPx(),
+                                                center = Offset(px, py)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             // Drawing scanner reticle arcs/lines
                             drawCircle(
                                 color = Color(0xFF475569).copy(alpha = 0.3f),
@@ -2369,20 +2661,104 @@ fun AttendanceTab(
                                 radius = r - 50f
                             )
 
+                            // Dynamic glowing concentric scanning compass ring
+                            rotate(degrees = -angleRotation * 0.7f, pivot = center) {
+                                drawCircle(
+                                    color = (if (scanState == "CHALLENGE") Color(0xFFF59E0B) else Color(0xFF38BDF8)).copy(alpha = 0.15f),
+                                    radius = r - 28f,
+                                    style = Stroke(
+                                        width = 1.dp.toPx(),
+                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 25f))
+                                    )
+                                )
+                            }
+
+                            // Draw rotating corner HUD brackets
+                            rotate(degrees = angleRotation, pivot = center) {
+                                val bracketStroke = 2.dp.toPx()
+                                val hudColor = if (scanState == "CHALLENGE") Color(0xFFF59E0B) else Color(0xFF0EA5E9)
+                                val distFromCenter = r - 12f
+                                
+                                drawArc(
+                                    color = hudColor,
+                                    startAngle = -20f,
+                                    sweepAngle = 40f,
+                                    useCenter = false,
+                                    style = Stroke(width = bracketStroke),
+                                    topLeft = Offset(center.x - distFromCenter, center.y - distFromCenter),
+                                    size = androidx.compose.ui.geometry.Size(distFromCenter * 2, distFromCenter * 2)
+                                )
+                                drawArc(
+                                    color = hudColor,
+                                    startAngle = 160f,
+                                    sweepAngle = 40f,
+                                    useCenter = false,
+                                    style = Stroke(width = bracketStroke),
+                                    topLeft = Offset(center.x - distFromCenter, center.y - distFromCenter),
+                                    size = androidx.compose.ui.geometry.Size(distFromCenter * 2, distFromCenter * 2)
+                                )
+                                drawArc(
+                                    color = hudColor.copy(alpha = 0.5f),
+                                    startAngle = 70f,
+                                    sweepAngle = 40f,
+                                    useCenter = false,
+                                    style = Stroke(width = bracketStroke),
+                                    topLeft = Offset(center.x - distFromCenter, center.y - distFromCenter),
+                                    size = androidx.compose.ui.geometry.Size(distFromCenter * 2, distFromCenter * 2)
+                                )
+                                drawArc(
+                                    color = hudColor.copy(alpha = 0.5f),
+                                    startAngle = 250f,
+                                    sweepAngle = 40f,
+                                    useCenter = false,
+                                    style = Stroke(width = bracketStroke),
+                                    topLeft = Offset(center.x - distFromCenter, center.y - distFromCenter),
+                                    size = androidx.compose.ui.geometry.Size(distFromCenter * 2, distFromCenter * 2)
+                                )
+                            }
+
+                            // Static central crosshair
+                            val crosshairColor = if (scanState == "CHALLENGE") Color(0xFFF59E0B) else Color(0xFF0EA5E9)
+                            drawLine(
+                                color = crosshairColor.copy(alpha = 0.35f),
+                                start = Offset(center.x - 12f, center.y),
+                                end = Offset(center.x + 12f, center.y),
+                                strokeWidth = 1.dp.toPx()
+                            )
+                            drawLine(
+                                color = crosshairColor.copy(alpha = 0.35f),
+                                start = Offset(center.x, center.y - 12f),
+                                end = Offset(center.x, center.y + 12f),
+                                strokeWidth = 1.dp.toPx()
+                            )
+
                             // Dynamic sweep scan line
                             if (scanState != "SUCCEEDED") {
                                 val ySweep = size.height * laserSweepY
+
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color.Transparent,
+                                            (if (scanState == "CHALLENGE") Color(0xFFF59E0B) else Color(0xFF0EA5E9)).copy(alpha = 0.12f * hologramAlpha),
+                                            Color.Transparent
+                                        )
+                                    ),
+                                    topLeft = Offset(0f, kotlin.math.max(0f, ySweep - 30f)),
+                                    size = androidx.compose.ui.geometry.Size(size.width, 30f)
+                                )
+
                                 drawLine(
                                     brush = Brush.horizontalGradient(
                                         colors = listOf(
                                             Color.Transparent,
-                                            if (scanState == "CHALLENGE") Color(0xFFF59E0B).copy(alpha = 0.8f) else Color(0xFF0EA5E9).copy(alpha = 0.8f),
+                                            if (scanState == "CHALLENGE") Color(0xFFF59E0B).copy(alpha = 0.9f) else Color(0xFF0EA5E9).copy(alpha = 0.9f),
                                             Color.Transparent
                                         )
                                     ),
                                     start = Offset(0f, ySweep),
                                     end = Offset(size.width, ySweep),
-                                    strokeWidth = 3.dp.toPx()
+                                    strokeWidth = 3.5.dp.toPx()
                                 )
                             }
 
@@ -2637,14 +3013,30 @@ fun AttendanceTab(
                                     scanState = "SUCCEEDED"
                                 },
                                 modifier = Modifier
-                                    .weight(1.2f)
+                                    .weight(1f)
                                     .testTag("simulate_liveness_action_trigger"),
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
                                 shape = RoundedCornerShape(10.dp)
                             ) {
                                 Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Simulasikan Sukses", fontSize = 11.sp, maxLines = 1)
+                                Text("Sukses", fontSize = 11.sp, maxLines = 1)
+                            }
+
+                            Button(
+                                onClick = {
+                                    viewModel.resetLiveness()
+                                    showFaceScanDialog = false
+                                    faceVerificationErrorMessage = "Simulasi Gagal: Pergerakan biometrik wajah (kedipan/senyuman) meleset dari instruksi detektor spoofing AI."
+                                    showFaceVerificationFailedModal = true
+                                },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Gagal", fontSize = 11.sp, maxLines = 1)
                             }
 
                             Button(
@@ -2655,7 +3047,7 @@ fun AttendanceTab(
                             ) {
                                 Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Acak Aksi", fontSize = 11.sp, maxLines = 1)
+                                Text("Acak", fontSize = 11.sp, maxLines = 1)
                             }
                         }
                     } else {
@@ -2677,6 +3069,26 @@ fun AttendanceTab(
 
     // MULTI-STEP FACE REGISTRATION PANEL DIALOGUE
     if (faceRegisterStep > 0 && faceRegisterStep <= 6) {
+        val regTransition = rememberInfiniteTransition(label = "face_reg_animation")
+        val regSweepY by regTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(2500, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "reg_sweep"
+        )
+        val regRotation by regTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(8000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "reg_rot"
+        )
+
         Dialog(onDismissRequest = { viewModel.resetFaceRegistration() }) {
             Card(
                 modifier = Modifier
@@ -2719,10 +3131,89 @@ fun AttendanceTab(
                             .border(3.dp, Color(0xFF0EA5E9), CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val center = Offset(size.width / 2, size.height / 2)
+                            val r = size.minDimension / 2
+
+                            // Draw central crosshair
+                            drawLine(
+                                color = Color(0xFF0EA5E9).copy(alpha = 0.3f),
+                                start = Offset(center.x - 10f, center.y),
+                                end = Offset(center.x + 10f, center.y),
+                                strokeWidth = 1.dp.toPx()
+                            )
+                            drawLine(
+                                color = Color(0xFF0EA5E9).copy(alpha = 0.3f),
+                                start = Offset(center.x, center.y - 10f),
+                                end = Offset(center.x, center.y + 10f),
+                                strokeWidth = 1.dp.toPx()
+                            )
+
+                            // Rotating HUD ring
+                            rotate(degrees = regRotation, pivot = center) {
+                                drawCircle(
+                                    color = Color(0xFF38BDF8).copy(alpha = 0.25f),
+                                    radius = r - 12f,
+                                    style = Stroke(
+                                        width = 1.dp.toPx(),
+                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 15f))
+                                    )
+                                )
+                                
+                                // Brackets
+                                val bracketStroke = 1.5.dp.toPx()
+                                val dist = r - 6f
+                                drawArc(
+                                    color = Color(0xFF0EA5E9),
+                                    startAngle = -15f,
+                                    sweepAngle = 30f,
+                                    useCenter = false,
+                                    style = Stroke(width = bracketStroke),
+                                    topLeft = Offset(center.x - dist, center.y - dist),
+                                    size = androidx.compose.ui.geometry.Size(dist * 2, dist * 2)
+                                )
+                                drawArc(
+                                    color = Color(0xFF0EA5E9),
+                                    startAngle = 165f,
+                                    sweepAngle = 30f,
+                                    useCenter = false,
+                                    style = Stroke(width = bracketStroke),
+                                    topLeft = Offset(center.x - dist, center.y - dist),
+                                    size = androidx.compose.ui.geometry.Size(dist * 2, dist * 2)
+                                )
+                            }
+
+                            // Sweeping laser
+                            val ySweep = size.height * regSweepY
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        Color(0xFF0EA5E9).copy(alpha = 0.08f),
+                                        Color.Transparent
+                                    )
+                                ),
+                                topLeft = Offset(0f, kotlin.math.max(0f, ySweep - 20f)),
+                                size = androidx.compose.ui.geometry.Size(size.width, 20f)
+                            )
+                            drawLine(
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        Color(0xFF0EA5E9).copy(alpha = 0.7f),
+                                        Color.Transparent
+                                    )
+                                ),
+                                start = Offset(0f, ySweep),
+                                end = Offset(size.width, ySweep),
+                                strokeWidth = 2.dp.toPx()
+                            )
+                        }
+
                         Icon(
                             imageVector = Icons.Filled.Biotech,
                             contentDescription = null,
-                            tint = Color(0xFF0EA5E9).copy(alpha = 0.5f),
+                            tint = Color(0xFF0EA5E9).copy(alpha = 0.4f),
                             modifier = Modifier.size(64.dp)
                         )
 
@@ -4073,4 +4564,397 @@ private fun calculateDistanceMeters(
             kotlin.math.sin(dLon / 2) * kotlin.math.sin(dLon / 2)
     val c = 2 * kotlin.math.atan2(kotlin.math.sqrt(a), kotlin.math.sqrt(1 - a))
     return earthRadius * c
+}
+
+// ============================================
+// NEW COMPONENT: MINI MAP VIEW USING CANVAS
+// ============================================
+@Composable
+fun MiniMapView(
+    currentLat: Double,
+    currentLng: Double,
+    allGeofences: List<GeofenceZone>
+) {
+    val centerLat = -6.9185
+    val centerLng = 107.6195
+
+    val widthDegrees = 0.012
+    val heightDegrees = 0.012
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(200.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)), // Slate-900 background
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f))
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Filled.Map,
+                        contentDescription = null,
+                        tint = Color(0xFF38BDF8),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Verifikasi Peta Lokasi (Mini Map)",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        color = Color.White
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFF334155))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = "SKALA 1:10.000",
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF94A3B8)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF1E293B))
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val w = size.width
+                    val h = size.height
+
+                    fun getCanvasCoords(lat: Double, lng: Double): Offset {
+                        val dLng = lng - centerLng
+                        val dLat = lat - centerLat
+
+                        val xNormalized = dLng / widthDegrees
+                        val yNormalized = -dLat / heightDegrees 
+
+                        val px = w / 2f + xNormalized.toFloat() * w
+                        val py = h / 2f + yNormalized.toFloat() * h
+                        return Offset(px, py)
+                    }
+
+                    // Grid lines
+                    val gridLinesX = 8
+                    val gridLinesY = 6
+                    for (i in 0..gridLinesX) {
+                        val x = w * (i.toFloat() / gridLinesX)
+                        drawLine(
+                            color = Color(0xFF334155).copy(alpha = 0.4f),
+                            start = Offset(x, 0f),
+                            end = Offset(x, h),
+                            strokeWidth = 1f
+                        )
+                    }
+                    for (i in 0..gridLinesY) {
+                        val y = h * (i.toFloat() / gridLinesY)
+                        drawLine(
+                            color = Color(0xFF334155).copy(alpha = 0.4f),
+                            start = Offset(0f, y),
+                            end = Offset(w, y),
+                            strokeWidth = 1f
+                        )
+                    }
+
+                    // Draw geofence zones
+                    allGeofences.forEach { zone ->
+                        val coords = getCanvasCoords(zone.latitude, zone.longitude)
+                        val radiusDegrees = zone.radiusMeters / 111000.0
+                        val radiusPx = (radiusDegrees / widthDegrees) * w
+
+                        val isInsideThisZone = calculateDistanceMeters(
+                            currentLat, currentLng,
+                            zone.latitude, zone.longitude
+                        ) <= zone.radiusMeters
+
+                        val zoneColor = if (isInsideThisZone) Color(0xFF10B981) else Color(0xFF38BDF8)
+
+                        // Sphere shaded area
+                        drawCircle(
+                            color = zoneColor.copy(alpha = 0.12f),
+                            radius = radiusPx.toFloat(),
+                            center = coords
+                        )
+
+                        // Dashed outer border
+                        drawCircle(
+                            color = zoneColor.copy(alpha = 0.5f),
+                            radius = radiusPx.toFloat(),
+                            center = coords,
+                            style = Stroke(
+                                width = 1.5.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f))
+                            )
+                        )
+
+                        // Center point
+                        drawCircle(
+                            color = zoneColor,
+                            radius = 4.dp.toPx(),
+                            center = coords
+                        )
+                    }
+
+                    // Draw User Dot with Pulse Animation
+                    val userCoords = getCanvasCoords(currentLat, currentLng)
+                    if (currentLat != 0.0 && currentLng != 0.0) {
+                        var isInsideAny = false
+                        allGeofences.forEach { zone ->
+                            val dist = calculateDistanceMeters(
+                                currentLat, currentLng,
+                                zone.latitude, zone.longitude
+                            )
+                            if (dist <= zone.radiusMeters) {
+                                isInsideAny = true
+                            }
+                        }
+
+                        val userMarkerColor = if (isInsideAny) Color(0xFF10B981) else Color(0xFFEF4444)
+                        val pulseFactor = (System.currentTimeMillis() % 1500) / 1500f
+                        
+                        drawCircle(
+                            color = userMarkerColor.copy(alpha = 0.35f * (1f - pulseFactor)),
+                            radius = (10.dp.toPx() + 18.dp.toPx() * pulseFactor),
+                            center = userCoords
+                        )
+
+                        drawCircle(
+                            color = userMarkerColor,
+                            radius = 6.dp.toPx(),
+                            center = userCoords
+                        )
+
+                        drawCircle(
+                            color = Color.White,
+                            radius = 6.dp.toPx(),
+                            center = userCoords,
+                            style = Stroke(width = 1.5.dp.toPx())
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF10B981)))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Terverifikasi Geofence", fontSize = 9.sp, color = Color(0xFF94A3B8))
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(Color(0xFFEF4444)))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Luar Jangkauan Kantor", fontSize = 9.sp, color = Color(0xFF94A3B8))
+                }
+                Text("Desa Cibodas", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color(0xFF4F46E5))
+            }
+        }
+    }
+}
+
+// ============================================
+// NEW COMPONENT: DAILY ATTENDANCE RECORDS LIST
+// ============================================
+@Composable
+fun DailyAttendanceRecordsList(
+    personalLogsToday: List<AttendanceLog>,
+    allGeofences: List<GeofenceZone>
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(20.dp)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.ListAlt,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Catatan Presensi Hari Ini",
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 14.sp
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            if (personalLogsToday.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .padding(14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Belum ada rekaman presensi masuk/pulang untuk hari ini.",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    personalLogsToday.forEach { log ->
+                        var matchedZone: GeofenceZone? = null
+                        var minDistance = Double.MAX_VALUE
+                        allGeofences.forEach { zone ->
+                            val distance = calculateDistanceMeters(
+                                log.latitude, log.longitude,
+                                zone.latitude, zone.longitude
+                            )
+                            if (distance <= zone.radiusMeters && distance < minDistance) {
+                                minDistance = distance
+                                matchedZone = zone
+                            }
+                        }
+
+                        val locationVerificationResult = if (matchedZone != null) {
+                            "Terverifikasi di ${matchedZone.name} (Jarak ~${minDistance.toInt()}m)"
+                        } else {
+                            if (log.status == "Tugas Lapangan") {
+                                "Lolos (Mode Penugasan Luar Kantor)"
+                            } else {
+                                "Luar Radius Geoposition Desa Cibodas"
+                            }
+                        }
+
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(
+                                                    if (log.type == "Masuk") Color(0xFF10B981).copy(alpha = 0.15f)
+                                                    else Color(0xFF4F46E5).copy(alpha = 0.15f)
+                                                )
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(
+                                                text = log.type.uppercase(),
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (log.type == "Masuk") Color(0xFF10B981) else Color(0xFF4F46E5)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        val timeStr = java.text.SimpleDateFormat("HH:mm:ss WIB", java.util.Locale.getDefault()).format(java.util.Date(log.timestamp))
+                                        Text(
+                                            text = timeStr,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(
+                                                when (log.status) {
+                                                    "Hadir" -> Color(0xFF10B981).copy(alpha = 0.15f)
+                                                    "Tugas Lapangan" -> Color(0xFF0EA5E9).copy(alpha = 0.15f)
+                                                    "Terlambat" -> Color(0xFFF59E0B).copy(alpha = 0.15f)
+                                                    else -> Color(0xFFE2E8F0)
+                                                }
+                                            )
+                                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    ) {
+                                        Text(
+                                            text = log.status,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = when (log.status) {
+                                                "Hadir" -> Color(0xFF10B981)
+                                                "Tugas Lapangan" -> Color(0xFF0EA5E9)
+                                                "Terlambat" -> Color(0xFFF59E0B)
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(8.dp))
+
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PinDrop,
+                                        contentDescription = null,
+                                        tint = if (matchedZone != null || log.status == "Tugas Lapangan") Color(0xFF10B981) else Color(0xFFEF4444),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = locationVerificationResult,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (matchedZone != null || log.status == "Tugas Lapangan") MaterialTheme.colorScheme.onSurface else Color(0xFFEF4444)
+                                    )
+                                }
+
+                                if (log.livenessActions != null) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Filled.VerifiedUser,
+                                            contentDescription = null,
+                                            tint = Color(0xFF10B981),
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Akurasi Liveness: Aman (${log.livenessActions})",
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
