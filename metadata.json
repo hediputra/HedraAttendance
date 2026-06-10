@@ -1,0 +1,6 @@
+{
+  "name": "HEDRA Attendance",
+  "description": "Smart Attendance System untuk Perangkat Desa berbasis AI, GPS, dan Face Recognition",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
